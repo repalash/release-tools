@@ -2,7 +2,9 @@
 // 1. Starts a Claude Code routine session that reviews the release (once, for all packages), when
 //    the build succeeded, the event is a push by REVIEW_ACTOR and the routine secrets are set.
 //    A failed request is logged and does not fail the step.
-// 2. Posts a Discord notice with the approval link, the review session link and the commits.
+// 2. Writes the review session link, or why there is none, to the run summary (next to the packages to
+//    publish, where the approver looks).
+// 3. Posts a Discord notice with the approval link, the review session link and the commits.
 //    No notice when DISCORD_WEBHOOK_URL is unset. A failed post fails the step.
 // Any error (RELEASE missing, a failed request) is posted to Discord too, then fails the step.
 // `--failed <step>`: only posts that the release <step> failed, for the jobs that have no notice of
@@ -16,7 +18,7 @@
 // REVIEW_ACTOR, DISCORD_WEBHOOK_URL, CLAUDE_REVIEW_FIRE_URL, CLAUDE_REVIEW_TOKEN, and the GitHub Actions defaults.
 import fs from 'node:fs'
 import {parseArgs} from 'node:util'
-import {discordText, failureText, fireReview, parseRelease, postDiscord, readRelease, reviewEligible, reviewText, tarballPlan} from './lib.mjs'
+import {discordText, failureText, fireReview, parseRelease, postDiscord, readRelease, reviewEligible, reviewSummary, reviewText, tarballPlan} from './lib.mjs'
 
 const env = process.env
 const discord = content => postDiscord(env.DISCORD_WEBHOOK_URL, content)
@@ -51,9 +53,10 @@ async function startReview (release, buildOk, failed) {
     })
     if (!fire) {
         console.log(`Claude review skipped: ${reason}.`)
-        return ''
+        return {session: '', note: reason}
     }
-    return fireReview({url: env.CLAUDE_REVIEW_FIRE_URL, token: env.CLAUDE_REVIEW_TOKEN, text: reviewText(release, failed)})
+    const session = await fireReview({url: env.CLAUDE_REVIEW_FIRE_URL, token: env.CLAUDE_REVIEW_TOKEN, text: reviewText(release, failed)})
+    return {session, note: session ? '' : "the review request failed (the notify job's log says why)"}
 }
 
 async function notify () {
@@ -67,7 +70,8 @@ async function notify () {
     }
     const release = parseRelease(json)
     const failed = leftOut(release, buildOk)
-    const session = await startReview(release, buildOk, failed)
+    const {session, note} = await startReview(release, buildOk, failed)
+    if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, reviewSummary({session, note}))
     if (!env.DISCORD_WEBHOOK_URL) {
         console.log('::warning::DISCORD_WEBHOOK_URL is not set; no notice. Repository setup: https://github.com/repalash/release-tools#repository-setup')
         return

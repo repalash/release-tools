@@ -191,3 +191,23 @@ test('a partial release whose tarballs could not be downloaded: "the notice fail
         s.close()
     }
 })
+
+test('the run summary gets the review session link, or why there is none', async () => {
+    const s = await server()
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-summary-'))
+    const summary = name => path.join(dir, name)
+    try {
+        await run(process.execPath, [script], {env: env(s.base, {GITHUB_STEP_SUMMARY: summary('fired.md')})})
+        assert.equal(fs.readFileSync(summary('fired.md'), 'utf8'), '## Claude review\n\n🤖 [Open the review session](https://claude.ai/code/session_test): it reviews the packages above. Read it before you approve.\n')
+
+        await run(process.execPath, [script], {env: env(s.base, {GITHUB_STEP_SUMMARY: summary('skipped.md'), GITHUB_EVENT_NAME: 'workflow_dispatch'})})
+        assert.equal(fs.readFileSync(summary('skipped.md'), 'utf8'), '## Claude review\n\nNo review for this run: the event is workflow_dispatch, not push.\n')
+
+        // The routine answers without a session URL: the request failed.
+        await run(process.execPath, [script], {env: env(s.base, {GITHUB_STEP_SUMMARY: summary('failed.md'), CLAUDE_REVIEW_FIRE_URL: `${s.base}/no-session`})})
+        assert.match(fs.readFileSync(summary('failed.md'), 'utf8'), /^## Claude review\n\nNo review for this run: the review request failed \(the notify job's log says why\)\.\n$/)
+    } finally {
+        s.close()
+        fs.rmSync(dir, {recursive: true, force: true})
+    }
+})

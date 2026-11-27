@@ -583,6 +583,12 @@ export function deployDiscordText ({state, repository, runUrl, environment, name
  * @param {{ok: boolean, repository: string, runUrl: string, packages: object[], errors?: string[], failed?: object[], session?: string}} n
  * @returns {string} at most 2000 characters (the Discord limit)
  */
+/** The run summary's review section: the session link, or why this run has no review. */
+export function reviewSummary ({session = '', note = ''}) {
+    return session
+        ? `## Claude review\n\n🤖 [Open the review session](${session}): it reviews the packages above. Read it before you approve.\n`
+        : `## Claude review\n\nNo review for this run: ${note || 'not started'}.\n`
+}
 export function discordText ({ok, repository, runUrl, packages, errors = [], failed = [], session = ''}) {
     // failed: the packages a partial release leaves out ({name, version, error}); the others are built
     const gone = new Set(failed.map(f => f.name))

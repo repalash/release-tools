@@ -37,7 +37,7 @@ Any other failure of a release step (the check script, the notice itself, the pu
 > ❌ repalash/ts-browser-helpers: the release publish failed<br>
 > Log: https://github.com/repalash/ts-browser-helpers/actions/runs/…
 
-The list shows the commits since the previous release of the package. The Claude review line appears when a Claude Code routine is set up: the workflow starts a session that reviews the release while it waits for you.
+The list shows the commits since the previous release of the package. The Claude review line appears when a Claude Code routine is set up: the workflow starts a session that reviews the release while it waits for you. The run summary, where you approve, has the same link, or says why there is no review (for example a run that wasn't a push by `review-actor`).
 
 ## Quick start
 
