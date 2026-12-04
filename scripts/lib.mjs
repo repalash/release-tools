@@ -317,10 +317,14 @@ export function tarballPlan (packages, dir) {
     return partialPlan(packages, new Set(packages.filter(p => fs.existsSync(path.join(dir, p.tarball))).map(p => p.name)))
 }
 
-/** True when this exact version is on the npm registry (network). */
-export function isPublished (name, version) {
+/**
+ * True when this exact version is on the npm registry (network). `preferOnline` asks the registry again instead of npm's
+ * cache (`npm view --prefer-online`), for a version published a moment ago.
+ */
+export function isPublished (name, version, {preferOnline = false} = {}) {
     try {
-        const out = execFileSync('npm', ['view', `${name}@${version}`, 'version', '--json'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim()
+        const out = execFileSync('npm', ['view', `${name}@${version}`, 'version', '--json', ...(preferOnline ? ['--prefer-online'] : [])],
+            {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim()
         return out !== '' && JSON.parse(out) === version
     } catch (e) {
         // A missing package or version is E404. With --json (or a silent log level) the error is
@@ -328,6 +332,16 @@ export function isPublished (name, version) {
         const output = `${e.stdout ?? ''}\n${e.stderr ?? ''}`
         if (/\bE404\b|404 Not Found/.test(output)) return false
         throw new Error(`npm view ${name}@${version} failed: ${output.trim() || e.message}`)
+    }
+}
+
+/** True when the tag exists in the repository at `root` (git). */
+export function tagExists (root, tag) {
+    try {
+        execFileSync('git', ['rev-parse', '--quiet', '--verify', `refs/tags/${tag}`], {cwd: root, stdio: 'ignore'})
+        return true
+    } catch {
+        return false
     }
 }
 
