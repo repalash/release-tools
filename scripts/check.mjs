@@ -12,12 +12,17 @@
 //   release=<JSON>      {repository, sha, runUrl, packages: [...], errors: [...]}
 // With env RELEASE_FILE, the same JSON is also written to that file (the workflow uploads it).
 // Exits 1 when a changelog section is missing.
+//
+// A version whose release tag exists but that npm does not show yet was published a moment ago by the run before this
+// one (the tag is made after the publish; the runs queue): npm is asked again, past its cache, up to
+// NPM_RECHECK_TRIES times (6) every NPM_RECHECK_DELAY_MS (10000), before the version is listed. A tag made by hand
+// before the publish lists the version after those tries, with a warning.
 import {parseArgs} from 'node:util'
 import path from 'node:path'
 import fs from 'node:fs'
 import {
     clipMarkdown, commitsSince, defaultTagFormat, distTag, formatTag, isMultiPackageInput, isPrerelease, isPublished,
-    previousTag, readChangelogEntry, readPackages, setOutputs, summaryMarkdown, tagFormatFor, tagMatchPatterns, tarballName, validateTagFormat,
+    previousTag, readChangelogEntry, tagExists, readPackages, setOutputs, summaryMarkdown, tagFormatFor, tagMatchPatterns, tarballName, validateTagFormat,
 } from './lib.mjs'
 
 const {values: args} = parseArgs({
@@ -46,6 +51,21 @@ const release = {
     errors: [],
 }
 
+/** True when npm shows the version within the recheck tries: the run before this one published it a moment ago */
+async function shownByNpm (name, version, tag) {
+    const tries = Math.max(0, Number(process.env.NPM_RECHECK_TRIES ?? 6))
+    const delay = Math.max(0, Number(process.env.NPM_RECHECK_DELAY_MS ?? 10000))
+    for (let i = 1; i <= tries; i++) {
+        console.log(`  ${name}@${version}: the tag ${tag} exists but npm does not show the version yet; asking again (${i}/${tries})`)
+        await new Promise(resolve => setTimeout(resolve, delay))
+        if (isPublished(name, version, {preferOnline: true})) {
+            console.log(`  ${name}@${version} is on npm (published by the run before this one)`)
+            return true
+        }
+    }
+    return false
+}
+
 console.log(`Packages: ${input}; tag format: ${format}${rootFormat ? ` (root: ${rootFormat})` : ''}${args['require-changelog'] ? '; CHANGELOG entry required' : ''}`)
 for (const p of readPackages(root, input)) {
     if (p.private) {
@@ -56,17 +76,22 @@ for (const p of readPackages(root, input)) {
         console.log(`  ${p.name}@${p.version} is on npm`)
         continue
     }
+    const own = tagFormatFor(p.dir, format, rootFormat)
+    const tag = formatTag(own, p)
+    if (tagExists(root, tag)) {
+        if (await shownByNpm(p.name, p.version, tag)) continue
+        console.log(`::warning::The tag ${tag} exists, but ${p.name}@${p.version} is not on npm; listed`)
+    }
     const changelog = readChangelogEntry(root, p.dir, p.version)
     if (args['require-changelog'] && !changelog) {
         release.errors.push(`${p.name}@${p.version}: no section for ${p.version} in ${path.posix.join(p.dir, 'CHANGELOG.md')}`)
     }
-    const own = tagFormatFor(p.dir, format, rootFormat)
     const prev = previousTag(root, tagMatchPatterns(own, p.name))
     release.packages.push({
         name: p.name,
         version: p.version,
         dir: p.dir,
-        tag: formatTag(own, p),
+        tag,
         distTag: distTag(p.manifest),
         prerelease: isPrerelease(p.version),
         tarball: tarballName(p.name, p.version),
@@ -78,7 +103,7 @@ for (const p of readPackages(root, input)) {
         internalDeps: p.internalDeps,
         runtimeDeps: p.runtimeDeps,
     })
-    console.log(`→ ${p.name}@${p.version} is not on npm (tag ${formatTag(own, p)}, previous ${prev || 'none'})`)
+    console.log(`→ ${p.name}@${p.version} is not on npm (tag ${tag}, previous ${prev || 'none'})`)
 }
 
 const pending = release.packages.length > 0
