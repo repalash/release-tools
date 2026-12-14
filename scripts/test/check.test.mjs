@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {execFile, execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
+import {publishedTagMessage} from '../lib.mjs'
 
 const script = path.join(import.meta.dirname, '..', 'check.mjs')
 const run = promisify(execFile)
@@ -23,14 +24,15 @@ test('writes the release JSON to RELEASE_FILE (a private package: no npm lookup)
 
 // A repository with one public package, committed (and tagged with `tag`, if given), and an `npm` on PATH that says
 // E404 until its `okAt`-th call (0: never), and logs each call's arguments
-function fixture ({tag, okAt}) {
+// (`message`: the tag is annotated, with that message)
+function fixture ({tag, okAt, message}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-check-'))
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({name: 'pkg', version: '1.0.0'}))
     const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], {cwd: root, stdio: 'ignore'})
     git('init', '-q')
     git('add', '.')
     git('commit', '-q', '-m', 'release')
-    if (tag) git('tag', tag)
+    if (tag) git('tag', ...(message ? ['-a', '-m', message] : []), tag)
     const bin = path.join(root, '.bin')
     fs.mkdirSync(bin)
     fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh
@@ -82,5 +84,31 @@ test('a new version with no tag: listed after one npm lookup, no waiting', async
         assert.deepEqual(f.calls(), ['view pkg@1.0.0 version --json'])
     } finally {
         fs.rmSync(f.root, {recursive: true, force: true})
+    }
+})
+
+test('a version whose tag publish.mjs made (annotated, with the published trailer): not listed, npm not asked again', async () => {
+    const f = fixture({tag: 'publish@1.0.0', okAt: 0, message: publishedTagMessage('pkg', '1.0.0', 'https://github.com/o/r/actions/runs/1')})
+    try {
+        const {packages, stdout} = await f.check()
+        assert.deepEqual(packages, [])
+        assert.match(stdout, /pkg@1\.0\.0 is published: its tag publish@1\.0\.0 was made by the release that published it/)
+        assert.deepEqual(f.calls(), ['view pkg@1.0.0 version --json'])
+    } finally {
+        fs.rmSync(f.root, {recursive: true, force: true})
+    }
+})
+
+test('an annotated tag made by hand, or the trailer of another version: npm asked again, then listed', async () => {
+    for (const message of ['v1.0.0 by hand', publishedTagMessage('pkg', '0.9.0'), publishedTagMessage('other', '1.0.0')]) {
+        const f = fixture({tag: 'publish@1.0.0', okAt: 0, message})
+        try {
+            const {packages, stdout} = await f.check()
+            assert.deepEqual(packages, ['pkg'])
+            assert.match(stdout, /::warning::The tag publish@1\.0\.0 exists, but pkg@1\.0\.0 is not on npm; listed/)
+            assert.equal(f.calls().length, 4)
+        } finally {
+            fs.rmSync(f.root, {recursive: true, force: true})
+        }
     }
 })

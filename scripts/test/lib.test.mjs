@@ -6,7 +6,7 @@ import path from 'node:path'
 import {
     changelogEntry, defaultTagFormat, blockingDep, buildClosure, deployDiscordText, deployReviewText, discordText, distTag, entryTargets, firePayload,
     formatTag, hasCommit, isMultiPackageInput, failureText, isPrerelease, missingEntries, parsePackagesInput, partialPlan, pickSecrets,
-    readPackages, readRelease, reviewEligible, reviewText, sortByDependencies, splitCommit, summaryMarkdown, tagAction, clipMarkdown, demoteHeadings, provenanceCommit, REVIEW_TEXT_LIMIT, reviewPayloadBytes, tagFormatFor, tagMatchPatterns,
+    readPackages, readRelease, reviewEligible, reviewText, sortByDependencies, splitCommit, summaryMarkdown, tagAction, publishedTagMessage, tagMarksPublished, PUBLISHED_TRAILER, clipMarkdown, demoteHeadings, provenanceCommit, REVIEW_TEXT_LIMIT, reviewPayloadBytes, tagFormatFor, tagMatchPatterns,
     tarballName, tarballPlan, validateTagFormat,
 } from '../lib.mjs'
 
@@ -516,4 +516,17 @@ test('provenanceCommit reads the source commit of the provenance statement', asy
     } finally {
         globalThis.fetch = realFetch
     }
+})
+
+test('publishedTagMessage / tagMarksPublished: the trailer names the exact version', () => {
+    const m = publishedTagMessage('@s/pkg', '1.2.0', 'https://github.com/o/r/actions/runs/7')
+    assert.equal(m, `@s/pkg@1.2.0\n\nPublished to npm by https://github.com/o/r/actions/runs/7\n\n${PUBLISHED_TRAILER}: @s/pkg@1.2.0`)
+    assert.equal(publishedTagMessage('a', '1.0.0'), `a@1.0.0\n\n${PUBLISHED_TRAILER}: a@1.0.0`)
+    assert.equal(tagMarksPublished(m, '@s/pkg', '1.2.0'), true)
+    assert.equal(tagMarksPublished(m + '\n', '@s/pkg', '1.2.0'), true) // git adds a newline
+    assert.equal(tagMarksPublished(m, '@s/pkg', '1.2.1'), false)
+    assert.equal(tagMarksPublished(m, 'pkg', '1.2.0'), false)
+    assert.equal(tagMarksPublished(`${PUBLISHED_TRAILER}: @s/pkg@1.2.0-rc.1`, '@s/pkg', '1.2.0'), false)
+    assert.equal(tagMarksPublished('@s/pkg@1.2.0 released', '@s/pkg', '1.2.0'), false)
+    assert.equal(tagMarksPublished(undefined, 'a', '1.0.0'), false)
 })
