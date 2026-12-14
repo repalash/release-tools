@@ -10,6 +10,8 @@
 // - The first publish failure stops the run: a package is never published without the listed
 //   packages it depends on. Tag and release failures are collected and fail the run at the end.
 // - Tags and releases use the GitHub API through `gh` (env GH_TOKEN, `contents: write`).
+// - A tag is annotated, with the PUBLISHED_TRAILER line (lib.mjs) in its message: check.mjs in a run queued behind
+//   this one then knows the version is published before npm lists it. A GitHub release is made on that tag.
 // - --partial: a package with no tarball (pack.mjs left it out) is skipped, and so is each package that depends on a
 //   skipped one; the others are published.
 //
@@ -20,7 +22,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
 import {execFileSync} from 'node:child_process'
-import {isPublished, parseRelease, provenanceCommit, readRelease, tagAction, tarballPlan} from './lib.mjs'
+import {isPublished, parseRelease, provenanceCommit, publishedTagMessage, readRelease, tagAction, tarballPlan} from './lib.mjs'
 
 const {values: args} = parseArgs({
     options: {
@@ -66,6 +68,29 @@ function releaseNotes (p) {
     return ''
 }
 
+// The commit an existing tag points to (through its tag object when it is annotated), or '' when there is no such tag
+function tagCommit (tag) {
+    let ref
+    try {
+        ref = execFileSync('gh', ['api', `repos/${repo}/git/ref/tags/${tag}`, '--jq', '.object.type + " " + .object.sha'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim()
+    } catch {
+        return '' // the tag does not exist
+    }
+    const [type, objectSha] = ref.split(' ')
+    if (type !== 'tag') return objectSha
+    return execFileSync('gh', ['api', `repos/${repo}/git/tags/${objectSha}`, '--jq', '.object.sha'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim()
+}
+
+// An annotated tag that says the version is published (publishedTagMessage), on `target`
+function createTag (p, target) {
+    const message = publishedTagMessage(p.name, p.version, release.runUrl)
+    const tagArgs = ['api', '--method', 'POST', `repos/${repo}/git/tags`, '-f', `tag=${p.tag}`, '-f', `message=${message}`, '-f', `object=${target}`, '-f', 'type=commit', '--jq', '.sha']
+    let tagObject = '<tag object>'
+    if (dryRun) console.log(`[dry run] gh ${tagArgs.join(' ')}`)
+    else tagObject = execFileSync('gh', tagArgs, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']}).trim()
+    gh(['api', '--method', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/tags/${p.tag}`, '-f', `sha=${tagObject}`, '--silent'])
+}
+
 async function markRelease (p, tarball, publishedBefore) {
     // a version on npm before this run belongs on the commit that published it (its provenance), not on this one
     const publishedCommit = publishedBefore ? await provenanceCommit(p.name, p.version) : ''
@@ -74,19 +99,18 @@ async function markRelease (p, tarball, publishedBefore) {
             console.log(`The GitHub release ${p.tag} exists; skipped`)
             return
         }
+        // the release goes on the tag: a new one is made as in tag mode, an existing one is used as it is
+        if (dryRun || !tagCommit(p.tag)) createTag(p, publishedCommit || sha)
         const notes = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'notes-')), 'notes.md')
         fs.writeFileSync(notes, releaseNotes(p))
-        gh(['release', 'create', p.tag, tarball, '--repo', repo, '--target', publishedCommit || sha, '--title', `${p.name}@${p.version}`,
+        gh(['release', 'create', p.tag, tarball, '--repo', repo, '--verify-tag', '--title', `${p.name}@${p.version}`,
             '--notes-file', notes, ...(p.prerelease ? ['--prerelease'] : [])])
         console.log(`✓ GitHub release ${p.tag}`)
         return
     }
     let target = publishedCommit || sha
     if (!dryRun) {
-        let existing = ''
-        try {
-            existing = execFileSync('gh', ['api', `repos/${repo}/git/ref/tags/${p.tag}`, '--jq', '.object.sha'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim()
-        } catch { /* the tag does not exist */ }
+        const existing = tagCommit(p.tag)
         const t = tagAction({existing, sha, publishedBefore, publishedCommit, tag: p.tag})
         if (t.action === 'skip') {
             if (t.unverified) console.log(`::warning::The tag ${p.tag} is on ${existing}; kept, as ${p.name}@${p.version} has no provenance that names the commit it was built from`)
@@ -95,7 +119,7 @@ async function markRelease (p, tarball, publishedBefore) {
         }
         target = t.target
     }
-    gh(['api', '--method', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/tags/${p.tag}`, '-f', `sha=${target}`, '--silent'])
+    createTag(p, target)
     console.log(`✓ Tag ${p.tag}${target === sha ? '' : ` on ${target}, the commit that published it`}`)
 }
 

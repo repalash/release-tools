@@ -13,16 +13,19 @@
 // With env RELEASE_FILE, the same JSON is also written to that file (the workflow uploads it).
 // Exits 1 when a changelog section is missing.
 //
-// A version whose release tag exists but that npm does not show yet was published a moment ago by the run before this
-// one (the tag is made after the publish; the runs queue): npm is asked again, past its cache, up to
-// NPM_RECHECK_TRIES times (6) every NPM_RECHECK_DELAY_MS (10000), before the version is listed. A tag made by hand
-// before the publish lists the version after those tries, with a warning.
+// A version that npm does not show yet may have been published a moment ago by the run before this one (the runs
+// queue; npm can take minutes to list a version it accepted):
+// - Its release tag is an annotated tag that publish.mjs made after the publish (the PUBLISHED_TRAILER line, lib.mjs):
+//   published, not listed, without asking npm again.
+// - Another tag (lightweight, from a release before the trailer, or made by hand): npm is asked again, past its cache,
+//   up to NPM_RECHECK_TRIES times (6) every NPM_RECHECK_DELAY_MS (10000), before the version is listed. A tag made by
+//   hand before the publish lists the version after those tries, with a warning.
 import {parseArgs} from 'node:util'
 import path from 'node:path'
 import fs from 'node:fs'
 import {
     clipMarkdown, commitsSince, defaultTagFormat, distTag, formatTag, isMultiPackageInput, isPrerelease, isPublished,
-    previousTag, readChangelogEntry, tagExists, readPackages, setOutputs, summaryMarkdown, tagFormatFor, tagMatchPatterns, tarballName, validateTagFormat,
+    previousTag, readChangelogEntry, tagExists, tagSaysPublished, readPackages, setOutputs, summaryMarkdown, tagFormatFor, tagMatchPatterns, tarballName, validateTagFormat,
 } from './lib.mjs'
 
 const {values: args} = parseArgs({
@@ -78,6 +81,10 @@ for (const p of readPackages(root, input)) {
     }
     const own = tagFormatFor(p.dir, format, rootFormat)
     const tag = formatTag(own, p)
+    if (tagSaysPublished(root, tag, p.name, p.version)) {
+        console.log(`  ${p.name}@${p.version} is published: its tag ${tag} was made by the release that published it (npm does not show it yet)`)
+        continue
+    }
     if (tagExists(root, tag)) {
         if (await shownByNpm(p.name, p.version, tag)) continue
         console.log(`::warning::The tag ${tag} exists, but ${p.name}@${p.version} is not on npm; listed`)

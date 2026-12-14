@@ -335,6 +335,37 @@ export function isPublished (name, version, {preferOnline = false} = {}) {
     }
 }
 
+/**
+ * The trailer in the message of a release tag that publish.mjs makes, once the version is on npm. A version whose tag
+ * carries it is published, whatever npm shows: npm can take minutes to list a version it accepted, and a run queued
+ * behind the release would otherwise list it again (and ask for another approval).
+ */
+export const PUBLISHED_TRAILER = 'Release-Tools-Published'
+
+/** The message of the annotated release tag of a published version */
+export function publishedTagMessage (name, version, runUrl = '') {
+    return [`${name}@${version}`, '', ...(runUrl ? [`Published to npm by ${runUrl}`, ''] : []), `${PUBLISHED_TRAILER}: ${name}@${version}`].join('\n')
+}
+
+/** True when a tag message says that publish.mjs published this exact version */
+export function tagMarksPublished (message, name, version) {
+    return (message ?? '').split('\n').some(l => l.trim() === `${PUBLISHED_TRAILER}: ${name}@${version}`)
+}
+
+/**
+ * True when the tag in the repository at `root` is an annotated tag that publish.mjs made for this version (git): the
+ * version is on npm. A lightweight tag, or one made by hand, says nothing about npm.
+ */
+export function tagSaysPublished (root, tag, name, version) {
+    try {
+        const out = execFileSync('git', ['for-each-ref', '--format=%(objecttype)%00%(contents)', `refs/tags/${tag}`], {cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']})
+        const [type, message] = out.split('\0')
+        return type === 'tag' && tagMarksPublished(message, name, version)
+    } catch {
+        return false
+    }
+}
+
 /** True when the tag exists in the repository at `root` (git). */
 export function tagExists (root, tag) {
     try {
