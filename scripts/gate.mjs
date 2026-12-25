@@ -1,0 +1,129 @@
+// A workflow's calls to a release gate (https://github.com/repalash/release-gate), which reviews a release, waits for its
+// owner and starts the publish. Every call carries the job's GitHub OIDC token (permissions: id-token: write); no secret
+// is stored in the repository.
+//
+//   node gate.mjs ask     what was built waits at the gate; the run ends here
+//                         npm:    RELEASE_FILE, TARBALLS_DIR, PARTIAL
+//                         deploy: ENVIRONMENT, NAME, WORKING_DIRECTORY
+//   node gate.mjs start --out <dir>
+//                         the approved run's first call: downloads the approved build into <dir>/<artifact>/ and checks
+//                         every file against the hash that was approved
+//   node gate.mjs end --ok true|false [--note <text>]
+//
+// Env: GATE_URL, KIND (npm | deploy), REQUEST (start, end), and the GitHub Actions defaults.
+import {parseArgs} from 'node:util'
+import {createHash} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {parseRelease, readRelease, tarballPlan} from './lib.mjs'
+
+const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+const size = bytes => bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1000))} kB` : `${(bytes / 1e6).toFixed(1)} MB`
+
+/** The gate's address without a trailing slash: also the audience of the token, so it must match the gate's own. */
+export function gateUrl (value) {
+    let u
+    try { u = new URL(value) } catch { /* below */ }
+    if (!u || (u.protocol !== 'https:' && u.hostname !== 'localhost') || u.pathname !== '/' || u.search || u.hash) throw new Error(`gate: an address like https://gate.example.com, not "${value}"`)
+    return u.origin
+}
+
+async function token (audience, env = process.env) {
+    if (!env.ACTIONS_ID_TOKEN_REQUEST_URL) throw new Error('This job has no OIDC token: the calling job needs `permissions: id-token: write`.')
+    const r = await fetch(`${env.ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${encodeURIComponent(audience)}`, {headers: {authorization: `Bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`}})
+    if (!r.ok) throw new Error(`GitHub gave no OIDC token: HTTP ${r.status}`)
+    return (await r.json()).value
+}
+
+/** One call; tries again when the gate cannot be reached or fails, never when it refuses. */
+export async function call (gate, where, body, {tries = 4, delay = 3000} = {}) {
+    for (let i = 1; ; i++) {
+        let r, text = ''
+        try {
+            r = await fetch(`${gate}/api/requests${where}`, {method: 'POST', headers: {authorization: `Bearer ${await token(gate)}`, 'content-type': 'application/json'}, body: JSON.stringify(body)})
+            text = await r.text()
+        } catch (e) { text = e.message }
+        if (r?.ok) return JSON.parse(text)
+        let why = text.slice(0, 300)
+        try { why = JSON.parse(text).error ?? why } catch { /* not JSON */ }
+        if ((r && r.status < 500) || i >= tries) throw new Error(`The gate said no: ${why}${r ? ` (HTTP ${r.status})` : ''}`)
+        console.log(`The gate did not answer (${why}); trying again`)
+        await new Promise(res => setTimeout(res, delay * i))
+    }
+}
+
+/** What an npm release sends: its packages, notes, and the hash of each file that may be published. */
+export function npmRequest (release, {releaseFile, tarballsDir, partial}) {
+    let packages = release.packages, left = []
+    if (partial) { const plan = tarballPlan(release.packages, tarballsDir); packages = plan.publish; left = plan.skipped }
+    if (!packages.length) throw new Error('Nothing was built, so there is nothing to approve.')
+    const hashes = {}
+    let bytes = 0
+    for (const p of packages) {
+        const f = path.join(tarballsDir, p.tarball)
+        if (!fs.existsSync(f)) throw new Error(`${p.tarball} was not built`)
+        hashes[`npm-release-tarballs/${p.tarball}`] = sha256(f); bytes += fs.statSync(f).size
+    }
+    // the artifact holds these too: the publish run checks every file it finds
+    for (const f of fs.readdirSync(tarballsDir)) hashes[`npm-release-tarballs/${f}`] ??= sha256(path.join(tarballsDir, f))
+    hashes['npm-release-plan/release.json'] = sha256(releaseFile)
+    const several = packages.length > 1
+    const notes = packages.map(p => `${several ? `## ${p.name} ${p.version}\n\n` : ''}${p.changelog || p.commits.map(c => `- ${c}`).join('\n') || 'No release notes.'}`)
+    if (left.length) notes.unshift(`**Left out, not built:** ${left.map(s => `${s.name} (${s.reason})`).join(', ')}`)
+    return {
+        kind: 'npm', environment: 'npm-publish', packages: packages.map(({name, version, dir}) => ({name, version, dir})),
+        changelog: notes.join('\n\n').slice(0, 100_000), previous: packages[0].previousTag || '', size: `${several ? `${packages.length} packages, ` : ''}${size(bytes)} packed`, hashes,
+    }
+}
+
+/** Unpacks the approved artifacts and checks them: every approved file is there, and no other. */
+export async function takeBuild (answer, out) {
+    const found = {}
+    for (const [name, url] of Object.entries(answer.artifacts)) {
+        if (!/^[\w.-]+$/.test(name) || name.startsWith('.')) throw new Error(`odd artifact name: ${name}`)
+        const dir = path.join(out, name), r = await fetch(url)
+        if (!r.ok) throw new Error(`The build (${name}) could not be downloaded: HTTP ${r.status}`)
+        const zip = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-')), 'a.zip')
+        fs.writeFileSync(zip, Buffer.from(await r.arrayBuffer()))
+        fs.mkdirSync(dir, {recursive: true})
+        if (fs.readdirSync(dir).length) throw new Error(`${dir} is not empty`)
+        execFileSync('unzip', ['-q', '-d', dir, zip], {stdio: ['ignore', 'ignore', 'inherit']})
+        for (const f of fs.readdirSync(dir, {recursive: true, withFileTypes: true})) {
+            if (f.isDirectory()) continue
+            const file = path.join(f.parentPath, f.name)
+            if (!f.isFile()) throw new Error(`${file} is not a plain file`)
+            found[`${name}/${path.relative(dir, file).split(path.sep).join('/')}`] = sha256(file)
+        }
+    }
+    const all = new Set([...Object.keys(answer.hashes), ...Object.keys(found)])
+    for (const f of all) if (found[f] !== answer.hashes[f]) throw new Error(`${f} is not what was approved`)
+    return Object.keys(found)
+}
+
+async function main () {
+    const {values: args, positionals: [what]} = parseArgs({allowPositionals: true, options: {out: {type: 'string'}, ok: {type: 'string'}, note: {type: 'string', default: ''}}})
+    const env = process.env, gate = gateUrl(env.GATE_URL)
+    if (what === 'ask') {
+        const body = env.KIND === 'deploy'
+            ? {kind: 'deploy', name: env.NAME || env.GITHUB_REPOSITORY.split('/')[1], version: env.ENVIRONMENT, environment: env.ENVIRONMENT, dir: env.WORKING_DIRECTORY || '.', hashes: {}}
+            : npmRequest(parseRelease(readRelease()), {releaseFile: env.RELEASE_FILE, tarballsDir: env.TARBALLS_DIR, partial: env.PARTIAL === 'true'})
+        const {url} = await call(gate, '', body)
+        console.log(`::notice title=Waiting for approval::${url}`)
+        if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### Waiting for approval\n\n${url}\n`)
+        return
+    }
+    if (!/^[0-9a-f]{12}$/.test(env.REQUEST ?? '')) throw new Error('request: the id that the gate sends')
+    if (what === 'start') {
+        const a = await call(gate, `/${env.REQUEST}/start`, {})
+        if (a.commit !== env.GITHUB_SHA) throw new Error(`this run is on ${env.GITHUB_SHA}, approved was ${a.commit}`)
+        const files = await takeBuild(a, args.out)
+        console.log(`Approved: ${a.name} ${a.version} at ${a.commit}${files.length ? `; ${files.length} files match` : ''}`)
+        return
+    }
+    if (what === 'end') { await call(gate, `/${env.REQUEST}/end`, {ok: args.ok === 'true', note: args.note}); return }
+    throw new Error('usage: gate.mjs ask | start --out <dir> | end --ok true|false')
+}
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main().catch(e => { console.log(`::error::${e.message.replace(/\r?\n/g, ' ')}`); process.exit(1) })

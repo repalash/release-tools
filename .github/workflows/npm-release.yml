@@ -17,6 +17,13 @@ name: npm release
 #            publishing), then creates a tag or a GitHub release per package. Posts to Discord
 #            when it fails.
 #
+# With `gate`, a release gate (github.com/repalash/release-gate) reviews and approves instead of the npm-publish
+# reviewer and Discord. The push run ends after it asked; the gate then starts this workflow again, on the tag
+# approved/<request> that only the gate can make, with `request`:
+#   ask           instead of notify: sends the packages and the hash of each tarball to the gate, with the job's
+#                 OIDC token. No secret, and never the caller's code.
+#   gate-publish  instead of publish: takes the approved tarballs from the push run, checks each hash, publishes.
+#
 # The release JSON goes to the other jobs as the artifact npm-release-plan, not as a job output:
 # GitHub drops a job output that contains a value the runner masks (a changelog can mention such a
 # string), and the release would have no package list. It is uploaded before the build, so the
@@ -77,6 +84,14 @@ on:
         description: 'GitHub user whose pushes start the Claude review routine. Empty: never.'
         type: string
         default: 'repalash'
+      gate:
+        description: 'Address of a release gate (`https://gate.example.com`) that reviews and approves the release. Empty: the reviewer of the npm-publish environment approves.'
+        type: string
+        default: ''
+      request:
+        description: 'Set by the gate when it starts the approved run: pass the `request` input of workflow_dispatch.'
+        type: string
+        default: ''
     secrets:
       DISCORD_WEBHOOK_URL:
         description: 'Discord webhook for the release notice (optional).'
@@ -94,6 +109,7 @@ on:
 
 jobs:
   check:
+    if: inputs.request == ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -147,8 +163,9 @@ jobs:
       # GitHub creates a missing environment on first use, without protection rules: the publish
       # job would then run without approval. Stop before the build when npm-publish has no
       # required reviewer.
+      # With a gate, the environment takes approved/* tags only; the gate checks that itself and flags it when not.
       - name: Check that npm-publish requires a reviewer
-        if: steps.check.outputs.pending == 'true'
+        if: steps.check.outputs.pending == 'true' && inputs.gate == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: node "$RUNNER_TEMP/release-tools/scripts/require-reviewer.mjs" npm-publish
@@ -202,7 +219,7 @@ jobs:
   notify:
     needs: check
     # also when the check job failed before it knew what to publish, to post that it failed
-    if: ${{ !cancelled() && (needs.check.outputs.pending == 'true' || needs.check.result == 'failure') }}
+    if: ${{ !cancelled() && inputs.gate == '' && (needs.check.outputs.pending == 'true' || needs.check.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -254,9 +271,86 @@ jobs:
           CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
         run: node .release-tools/scripts/notify.mjs
 
+  ask:
+    needs: check
+    if: inputs.gate != '' && needs.check.outputs.pending == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # who asks: the gate reads the repository, branch and commit from this token
+    steps:
+      - name: Check out the release scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          package-manager-cache: false # no dependency cache in release builds
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-release-plan
+          path: ${{ runner.temp }}/release-plan
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-release-tarballs
+          path: ${{ runner.temp }}/tarballs
+      - name: Ask the gate
+        env:
+          GATE_URL: ${{ inputs.gate }}
+          KIND: npm
+          RELEASE_FILE: ${{ runner.temp }}/release-plan/release.json
+          TARBALLS_DIR: ${{ runner.temp }}/tarballs
+          PARTIAL: ${{ inputs.partial }}
+        run: node .release-tools/scripts/gate.mjs ask
+
+  gate-publish:
+    if: inputs.gate != '' && inputs.request != ''
+    runs-on: ubuntu-latest
+    environment: npm-publish # takes approved/* tags only, and npm takes the package from this environment only
+    permissions:
+      contents: write # tags and GitHub releases
+      id-token: write # npm trusted publishing and provenance; the gate
+    env:
+      GATE_URL: ${{ inputs.gate }}
+      REQUEST: ${{ inputs.request }}
+    steps:
+      - name: Check out the release scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+          persist-credentials: false
+      # Node 24 for npm >= 11.5.1 (trusted publishing), whatever node-version the build uses.
+      - uses: actions/setup-node@v7
+        with:
+          package-manager-cache: false # no dependency cache in release builds
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+      - name: Take the approved build
+        run: node .release-tools/scripts/gate.mjs start --out "$RUNNER_TEMP/approved"
+      - name: Publish and tag
+        env:
+          RELEASE_FILE: ${{ runner.temp }}/approved/npm-release-plan/release.json
+          GITHUB_RELEASE: ${{ inputs.github-release }}
+          PARTIAL: ${{ inputs.partial }}
+          GH_TOKEN: ${{ github.token }}
+        run: node .release-tools/scripts/publish.mjs --tarballs "$RUNNER_TEMP/approved/npm-release-tarballs"
+      - name: Tell the gate it is live
+        run: node .release-tools/scripts/gate.mjs end --ok true
+      - name: Tell the gate it failed
+        if: failure() || cancelled()
+        run: node .release-tools/scripts/gate.mjs end --ok false --note "The publish run failed; its log says why."
+
   publish:
     needs: check
-    if: needs.check.outputs.pending == 'true'
+    if: inputs.gate == '' && needs.check.outputs.pending == 'true'
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
