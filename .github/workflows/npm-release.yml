@@ -85,7 +85,7 @@ on:
         type: string
         default: 'repalash'
       gate:
-        description: 'Address of a release gate (`https://gate.example.com`) that reviews and approves the release. Empty: the reviewer of the npm-publish environment approves.'
+        description: 'Address of a release gate (`https://gate.example.com`) that reviews and approves the release. Write it here, not in a repository variable: who can change it could approve. Empty: the reviewer of the npm-publish environment approves.'
         type: string
         default: ''
       request:

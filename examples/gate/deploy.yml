@@ -1,0 +1,35 @@
+# .github/workflows/deploy.yml of a project whose deploys wait at a release gate (github.com/repalash/release-gate).
+name: Deploy
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Set by the gate
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.request }}
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write # the gate
+    uses: repalash/release-tools/.github/workflows/gate-deploy.yml@v1
+    with:
+      gate: https://gate.example.com
+      request: ${{ inputs.request }}
+      environment: production
+      check: npm ci && npm test
+      install: npm ci
+      deploy: npm run deploy
+      secrets-env: CLOUDFLARE_API_TOKEN
+    secrets: # by name; a secret of the production environment, which takes approved/* tags only
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

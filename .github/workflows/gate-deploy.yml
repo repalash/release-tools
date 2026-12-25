@@ -15,7 +15,7 @@ on:
   workflow_call:
     inputs:
       gate:
-        description: 'Address of the release gate (`https://gate.example.com`).'
+        description: 'Address of the release gate (`https://gate.example.com`). Write it here, not in a repository variable: who can change it could approve.'
         type: string
         required: true
       request:

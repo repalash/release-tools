@@ -3,8 +3,8 @@
 #   1. a tag ruleset: only the gate's GitHub App can make, move or delete approved/* tags
 #   2. the environment takes approved/* tags and nothing else, and needs no GitHub reviewer any more
 #   3. the npm trusted publisher of each package (`npm trust github`, in your terminal for the 2FA prompt)
-# The ruleset comes first, and the environment changes in one step to "approved tags only": there is no moment in which
-# a run gets in without an approval.
+# The ruleset comes first and the GitHub reviewer goes last, so there is no moment in which a run gets in without an
+# approval, also when the script stops half-way.
 #
 # Needs: gh logged in with admin rights on the repositories, jq, the gate's GitHub App installed on them, and for step 3
 # npm logged in. Private repositories need a paid GitHub plan for steps 1 and 2.
@@ -56,10 +56,15 @@ for spec in "${ARGS[@]:1}"; do
     fi
     echo "  ruleset: only $APP_SLUG makes approved/* tags"
 
-    # 2. the environment
-    jq -n '{reviewers: [], deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' \
-        | gh api -X PUT "repos/$repo/environments/$environment" --input - > /dev/null
-    policies="repos/$repo/environments/$environment/deployment-branch-policies"
+    # 2. the environment. Its reviewers stay until nothing but approved/* tags gets in, and go last.
+    env_path="repos/$repo/environments/$environment"
+    policies="$env_path/deployment-branch-policies"
+    reviewers=$(gh api "$env_path" 2> /dev/null | jq -c '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | {type, id: .reviewer.id}]' 2> /dev/null) || true
+    save_environment() {
+        jq -n --argjson reviewers "$1" '{reviewers: $reviewers, deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' \
+            | gh api -X PUT "$env_path" --input - > /dev/null
+    }
+    save_environment "${reviewers:-[]}"
     current=$(gh api "$policies?per_page=100")
     # what else it took until now (a branch, another tag)
     for old in $(jq -r '.branch_policies[] | select((.type == "tag" and .name == "approved/*") | not) | .id' <<< "$current"); do
@@ -69,7 +74,8 @@ for spec in "${ARGS[@]:1}"; do
         gh api -X POST "$policies" -f name='approved/*' -f type=tag > /dev/null
     fi
     if [ "$(gh api "$policies?per_page=100" | jq -c '[.branch_policies[] | [.type, .name]]')" = '[["tag","approved/*"]]' ]; then
-        echo "  $environment: takes approved/* tags only"
+        save_environment '[]'
+        echo "  $environment: takes approved/* tags only; the gate approves"
     else
         echo "  ERROR: $environment still takes something else: https://github.com/$repo/settings/environments"
         FAILED=true

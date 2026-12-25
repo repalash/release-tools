@@ -7,13 +7,14 @@ import path from 'node:path'
 import {createHash} from 'node:crypto'
 import {execFile, execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {gateUrl, npmRequest, takeBuild} from '../gate.mjs'
+import {gateUrl, npmRequest, runsOnInstall, takeBuild} from '../gate.mjs'
 
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-'))
 const sha = b => createHash('sha256').update(b).digest('hex')
 const serve = async (t, on) => { const s = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; on(q, r, b) }).listen(0); await new Promise(r => s.once('listening', r)); t.after(() => s.close()); return `http://localhost:${s.address().port}` }
 const pkg = (name, more = {}) => ({name, version: '1.1.0', dir: `packages/${name}`, tarball: `${name}-1.1.0.tgz`, previousTag: `${name}-1.0.0`, commits: ['abc1234 Fix'], changelog: '', runtimeDeps: [], internalDeps: [], ...more})
-const built = (...names) => { const d = dir(); for (const n of names) fs.writeFileSync(path.join(d, `${n}-1.1.0.tgz`), n); return d }
+const tgz = (file, manifest, more = {}) => { const d = dir(); fs.mkdirSync(`${d}/package/src`, {recursive: true}); fs.writeFileSync(`${d}/package/package.json`, JSON.stringify(manifest)); for (const [n, b] of Object.entries(more)) fs.writeFileSync(`${d}/package/${n}`, b); execFileSync('tar', ['-czf', file, 'package'], {cwd: d}) }
+const built = (...names) => { const d = dir(); for (const n of names) tgz(path.join(d, `${n}-1.1.0.tgz`), {name: n}); return d }
 
 test('gateUrl: an https address, without a path', () => {
     assert.equal(gateUrl('https://gate.example.com/'), 'https://gate.example.com')
@@ -22,14 +23,20 @@ test('gateUrl: an https address, without a path', () => {
 
 test('npmRequest: the packages, notes and hashes; a partial release says what is left out', () => {
     const f = path.join(dir(), 'release.json'); fs.writeFileSync(f, '{}')
-    const one = npmRequest({packages: [pkg('a', {changelog: '- New'})]}, {releaseFile: f, tarballsDir: built('a')})
-    assert.deepEqual(one.packages, [{name: 'a', version: '1.1.0', dir: 'packages/a'}])
+    const d = built('a'), one = npmRequest({packages: [pkg('a', {changelog: '- New'})]}, {releaseFile: f, tarballsDir: d})
+    assert.deepEqual(one.packages, [{name: 'a', version: '1.1.0', dir: 'packages/a', install: []}])
     assert.deepEqual([one.changelog, one.previous, one.size], ['- New', 'a-1.0.0', '1 kB packed'])
-    assert.deepEqual(one.hashes, {'npm-release-tarballs/a-1.1.0.tgz': sha('a'), 'npm-release-plan/release.json': sha('{}')})
+    assert.deepEqual(one.hashes, {'npm-release-tarballs/a-1.1.0.tgz': sha(fs.readFileSync(`${d}/a-1.1.0.tgz`)), 'npm-release-plan/release.json': sha('{}')})
     const two = npmRequest({packages: [pkg('a'), pkg('b'), pkg('c', {runtimeDeps: ['b']})]}, {releaseFile: f, tarballsDir: built('a', 'c'), partial: true})
     assert.deepEqual(two.packages.map(p => p.name), ['a'])
     assert.match(two.changelog, /Left out, not built:\*\* b \(not built\), c \(depends on b/)
     assert.throws(() => npmRequest({packages: [pkg('a')]}, {releaseFile: f, tarballsDir: built()}), /was not built/)
+})
+
+test('runsOnInstall: what the packed package runs, whatever the repository says', () => {
+    const f = path.join(dir(), 'x.tgz')
+    tgz(f, {scripts: {postinstall: 'x', test: 'y'}}, {'binding.gyp': '{}'}); assert.deepEqual(runsOnInstall(f), ['postinstall', 'binding.gyp'])
+    tgz(f, {scripts: {test: 'y'}}, {'src/package.json': '{"scripts":{"install":"x"}}', 'src/binding.gyp': ''}); assert.deepEqual(runsOnInstall(f), [])
 })
 
 test('takeBuild: exactly the approved files, or nothing is published', async t => {
@@ -64,7 +71,7 @@ test('the calls: a token for this gate, and the gate’s own words when it refus
     assert.equal((await run(['start'], {...env, REQUEST: '../x'})).code, 1)
 })
 
-test('setup-gate.sh: the ruleset first, then approved tags only; stops for a repo whose ruleset fails', () => {
+test('setup-gate.sh: the ruleset first, the reviewer last; stops for a repo whose ruleset fails', () => {
     const d = dir(), log = path.join(d, 'log')
     // gh and curl that write down each call; the environment starts with a branch in its list
     fs.writeFileSync(path.join(d, 'curl'), '#!/bin/sh\necho \'{"id":77,"slug":"my-gate"}\'\n', {mode: 0o755})
@@ -75,17 +82,19 @@ case "$m $2" in
   "GET repos/o/bad/rulesets"*|"GET repos/o/r/rulesets"*) echo '[]' ;;
   "POST repos/o/bad/rulesets") exit 1 ;;
   "POST repos/o/r/rulesets") cat > "${d}/ruleset" ;;
-  "PUT repos/o/r/environments/npm-publish") cat > "${d}/environment" ;;
+  "GET repos/o/r/environments/npm-publish") echo '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":9}}]}]}' ;;
+  "PUT repos/o/r/environments/npm-publish") jq -c . >> "${d}/environment" ;;
   "GET "*deployment-branch-policies*) if grep -q "POST.*policies" "${log}"; then echo '{"branch_policies":[{"id":2,"name":"approved/*","type":"tag"}]}'; else echo '{"branch_policies":[{"id":1,"name":"main","type":"branch"}]}'; fi ;;
 esac
 `, {mode: 0o755})
     const sh = fileURLToPath(new URL('../setup-gate.sh', import.meta.url)), go = (...a) => { try { return [0, execFileSync('bash', [sh, '--skip-trust', 'https://gate.example.com/', ...a], {encoding: 'utf8', env: {PATH: `${d}:${process.env.PATH}`}})] } catch (e) { return [e.status, e.stdout] } }
     const [code, out] = go('o/r:publish.yml:kit')
     assert.equal(code, 0, out); assert.match(out, /npm trust github kit --file publish\.yml --repo o\/r --env npm-publish --allow-publish/)
-    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map(l => l.replace('?per_page=100', '')), ['GET repos/o/r/rulesets', 'POST repos/o/r/rulesets', 'PUT repos/o/r/environments/npm-publish', 'GET repos/o/r/environments/npm-publish/deployment-branch-policies', 'DELETE repos/o/r/environments/npm-publish/deployment-branch-policies/1', 'POST repos/o/r/environments/npm-publish/deployment-branch-policies', 'GET repos/o/r/environments/npm-publish/deployment-branch-policies'])
+    assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map(l => l.replace('?per_page=100', '')), ['GET repos/o/r/rulesets', 'POST repos/o/r/rulesets', 'GET repos/o/r/environments/npm-publish', 'PUT repos/o/r/environments/npm-publish', 'GET repos/o/r/environments/npm-publish/deployment-branch-policies', 'DELETE repos/o/r/environments/npm-publish/deployment-branch-policies/1', 'POST repos/o/r/environments/npm-publish/deployment-branch-policies', 'GET repos/o/r/environments/npm-publish/deployment-branch-policies', 'PUT repos/o/r/environments/npm-publish'])
     const rules = JSON.parse(fs.readFileSync(path.join(d, 'ruleset')))
     assert.deepEqual([rules.bypass_actors, rules.rules.map(x => x.type)], [[{actor_id: 77, actor_type: 'Integration', bypass_mode: 'always'}], ['creation', 'update', 'deletion']])
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(d, 'environment'))), {reviewers: [], deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}})
+    // the reviewer stays while the branch is still let in
+    assert.deepEqual(fs.readFileSync(path.join(d, 'environment'), 'utf8').trim().split('\n').map(JSON.parse), [[{type: 'User', id: 9}], []].map(reviewers => ({reviewers, deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}})))
     fs.writeFileSync(log, '')
     const bad = go('o/bad:publish.yml:kit'); assert.equal(bad[0], 1); assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /environments/)
 })

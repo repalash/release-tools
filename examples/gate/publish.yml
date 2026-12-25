@@ -1,0 +1,30 @@
+# .github/workflows/publish.yml of a package whose releases wait at a release gate (github.com/repalash/release-gate).
+# A push asks the gate; the gate starts the approved run with `request`.
+name: Publish to npm
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Set by the gate
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.request }} # an approved run never waits behind a push, nor is dropped for one
+
+jobs:
+  release:
+    permissions:
+      contents: write # tags and GitHub releases
+      id-token: write # npm trusted publishing; the gate
+    uses: repalash/release-tools/.github/workflows/npm-release.yml@v1
+    with:
+      build: npm ci && npm test
+      gate: https://gate.example.com
+      request: ${{ inputs.request }}

@@ -9,6 +9,7 @@ Bump the version and push. You get a Discord message, you approve, and the packa
 - **No npm tokens**: npm trusted publishing (OIDC), with a provenance statement for each version.
 - **One package or a monorepo**: a root package, a subfolder, or all npm workspaces in dependency order; with `partial`, a monorepo publishes the packages that built when another one's build fails.
 - **Release notes**: the `CHANGELOG.md` section of the version becomes the GitHub release.
+- **One page for all approvals** (optional): with a [release gate](#release-gate) you review and approve every repository's releases in one place, also from a phone.
 - **Deploys too**: [`deploy.yml`](#deploys) runs the same check, notice, review and approval before a deploy command.
 
 ## The flow
@@ -140,6 +141,46 @@ jobs:
 
 The caller job needs `deployments: read`. The Discord and Claude secrets are the same as for releases. The review routine gets a request that starts with
 `deploy review` (the release requests start with `npm release review`); [`review/RELEASE_REVIEW.md`](review/RELEASE_REVIEW.md) covers both.
+
+## Release gate
+
+[release-gate](https://github.com/repalash/release-gate) is a small page of your own that replaces the GitHub approval and the Discord notice: it lists what waits, any model or person reviews it, and you approve there. GitHub still builds and publishes. Without `gate`, everything on this page works as described.
+
+1. Set up your gate ([its README](https://github.com/repalash/release-gate#set-up-your-own)).
+2. Prepare each repository. Only the gate can then let a run into the environment:
+
+   ```sh
+   scripts/setup-gate.sh https://gate.example.com <owner>/<repo>:publish.yml:<npm-package>
+   scripts/setup-gate.sh https://gate.example.com <owner>/<repo>:deploy.yml:env=<environment>
+   ```
+
+3. In the calling workflow, add the `request` input, `gate`, and a concurrency group per request:
+
+   ```yaml
+   on:
+     push:
+       branches: [master]
+     workflow_dispatch:
+       inputs:
+         request: {type: string, default: ''}
+   concurrency:
+     group: publish-${{ inputs.request }}
+   jobs:
+     release:
+       permissions:
+         contents: write
+         id-token: write
+       uses: repalash/release-tools/.github/workflows/npm-release.yml@v1
+       with:
+         build: npm ci && npm test
+         gate: https://gate.example.com
+         request: ${{ inputs.request }}
+   ```
+
+   No secrets are passed. A deploy uses [`gate-deploy.yml`](examples/gate/deploy.yml), with the inputs of `deploy.yml`; its secrets stay on the environment.
+4. Connect the repository on the gate's Repos page.
+
+The push run asks the gate and ends. After your approval the gate starts the workflow on the tag `approved/<request>`; that run downloads the tarballs of the push run, checks each against the hash you approved, and publishes them. The push run's files are kept for 14 days, so an approval can wait that long.
 
 ## Claude review routine
 

@@ -55,6 +55,19 @@ export async function call (gate, where, body, {tries = 4, delay = 3000} = {}) {
     }
 }
 
+/**
+ * What a packed package runs when it is installed: its install scripts, and binding.gyp, which npm builds. Read from the
+ * tarball, because a build step can add what the repository's package.json does not have; the gate compares the two.
+ */
+export function runsOnInstall (tarball) {
+    const tar = (...a) => execFileSync('tar', [...a, '-f', tarball], {encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore']})
+    const names = tar('-tz').split('\n'), top = n => /^(\.\/)?[^/]+\//.test(n) && n.replace(/^\.\//, '').split('/').length === 2
+    const manifest = names.filter(n => top(n) && n.endsWith('/package.json'))
+    if (manifest.length !== 1) throw new Error(`${path.basename(tarball)} has ${manifest.length} package.json files`)
+    const {scripts} = JSON.parse(execFileSync('tar', ['-xzOf', tarball, manifest[0]], {encoding: 'utf8', maxBuffer: 50_000_000}))
+    return [...['preinstall', 'install', 'postinstall'].filter(k => scripts?.[k]), ...(names.some(n => top(n) && n.endsWith('/binding.gyp')) ? ['binding.gyp'] : [])]
+}
+
 /** What an npm release sends: its packages, notes, and the hash of each file that may be published. */
 export function npmRequest (release, {releaseFile, tarballsDir, partial}) {
     let packages = release.packages, left = []
@@ -74,7 +87,7 @@ export function npmRequest (release, {releaseFile, tarballsDir, partial}) {
     const notes = packages.map(p => `${several ? `## ${p.name} ${p.version}\n\n` : ''}${p.changelog || p.commits.map(c => `- ${c}`).join('\n') || 'No release notes.'}`)
     if (left.length) notes.unshift(`**Left out, not built:** ${left.map(s => `${s.name} (${s.reason})`).join(', ')}`)
     return {
-        kind: 'npm', environment: 'npm-publish', packages: packages.map(({name, version, dir}) => ({name, version, dir})),
+        kind: 'npm', environment: 'npm-publish', packages: packages.map(({name, version, dir, tarball}) => ({name, version, dir, install: runsOnInstall(path.join(tarballsDir, tarball))})),
         changelog: notes.join('\n\n').slice(0, 100_000), previous: packages[0].previousTag || '', size: `${several ? `${packages.length} packages, ` : ''}${size(bytes)} packed`, hashes,
     }
 }
