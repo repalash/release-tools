@@ -1,5 +1,5 @@
 # .github/workflows/publish.yml of a package whose releases wait at a release gate (github.com/repalash/release-gate).
-# A push asks the gate; the gate starts the approved run with `request`.
+# No concurrency group: a run that waits for the approval would hold up the next one.
 name: Publish to npm
 
 on:
@@ -15,9 +15,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: publish-${{ inputs.request }} # an approved run never waits behind a push, nor is dropped for one
-
 jobs:
   release:
     permissions:
@@ -26,5 +23,5 @@ jobs:
     uses: repalash/release-tools/.github/workflows/npm-release.yml@v1
     with:
       build: npm ci && npm test
-      gate: https://gate.example.com
+      gate: https://release-gate.example.workers.dev
       request: ${{ inputs.request }}

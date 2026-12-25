@@ -15,6 +15,8 @@
 // - --partial: a package with no tarball (pack.mjs left it out) is skipped, and so is each package that depends on a
 //   skipped one; the others are published.
 //
+// - --only-tag <commit>: another repository has published the packages; only makes their tags or releases, on that commit.
+//
 // Usage: node publish.mjs --tarballs <dir> [--github-release] [--partial] [--dry-run]
 // --dry-run runs `npm publish --dry-run` and prints the GitHub commands instead of running them.
 import {parseArgs} from 'node:util'
@@ -30,6 +32,7 @@ const {values: args} = parseArgs({
         'github-release': {type: 'boolean', default: process.env.GITHUB_RELEASE === 'true'},
         'partial': {type: 'boolean', default: process.env.PARTIAL === 'true'},
         'dry-run': {type: 'boolean', default: false},
+        'only-tag': {type: 'string'},
     },
 })
 if (!args.tarballs) throw new Error('--tarballs is required')
@@ -37,7 +40,9 @@ if (!args.tarballs) throw new Error('--tarballs is required')
 const release = parseRelease(readRelease())
 const dryRun = args['dry-run']
 const repo = process.env.GITHUB_REPOSITORY
-const sha = process.env.GITHUB_SHA
+const onlyTag = args['only-tag']
+if (onlyTag !== undefined && !/^[0-9a-f]{40}$/.test(onlyTag)) throw new Error('--only-tag needs the published commit')
+const sha = onlyTag || process.env.GITHUB_SHA
 if (!dryRun && (!repo || !sha)) throw new Error('GITHUB_REPOSITORY and GITHUB_SHA must be set')
 
 const run = (cmd, argv) => execFileSync(cmd, argv, {stdio: 'inherit'})
@@ -123,7 +128,7 @@ async function markRelease (p, tarball, publishedBefore) {
     console.log(`✓ Tag ${p.tag}${target === sha ? '' : ` on ${target}, the commit that published it`}`)
 }
 
-if (!dryRun) checkNpmVersion()
+if (!dryRun && !onlyTag) checkNpmVersion()
 let packages = release.packages
 if (args.partial) {
     const plan = tarballPlan(packages, path.resolve(args.tarballs))
@@ -134,8 +139,10 @@ const markErrors = []
 for (const p of packages) {
     const tarball = path.resolve(args.tarballs, p.tarball)
     if (!fs.existsSync(tarball)) throw new Error(`${p.tarball} is not in ${args.tarballs}`)
-    const publishedBefore = !dryRun && isPublished(p.name, p.version)
-    if (publishedBefore) {
+    const publishedBefore = !dryRun && !onlyTag && isPublished(p.name, p.version)
+    if (onlyTag) {
+        console.log(`\n${p.name}@${p.version} was published by the gate`)
+    } else if (publishedBefore) {
         console.log(`\n${p.name}@${p.version} is on npm already; not published again`)
     } else {
         console.log(`\nPublishing ${p.name}@${p.version}${p.distTag ? ` with dist-tag ${p.distTag}` : ''}`)

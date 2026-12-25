@@ -114,3 +114,16 @@ test('--github-release: the annotated tag first, then the release on it', async 
         fs.rmSync(f.dir, {recursive: true, force: true})
     }
 })
+
+test('--only-tag: publishes nothing, tags the commit that another repository published', async () => {
+    const f = fixture(), commit = 'e'.repeat(40)
+    try {
+        const {code, stdout} = await f.publish('--only-tag', commit)
+        assert.equal(code, 0, stdout)
+        assert.match(stdout, /pkg@1\.0\.0 was published by the gate/)
+        assert.doesNotMatch(stdout, /Publishing pkg/)
+        assert.ok(f.calls().some(c => c.includes(`object=${commit}`)))
+    } finally {
+        fs.rmSync(f.dir, {recursive: true, force: true})
+    }
+})

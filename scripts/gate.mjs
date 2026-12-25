@@ -4,11 +4,14 @@
 //
 //   node gate.mjs ask     what was built waits at the gate; the run ends here
 //                         npm:    RELEASE_FILE, TARBALLS_DIR, PARTIAL
-//                         deploy: ENVIRONMENT, NAME, WORKING_DIRECTORY
-//   node gate.mjs start --out <dir>
-//                         the approved run's first call: downloads the approved build into <dir>/<artifact>/ and checks
-//                         every file against the hash that was approved
+//                         deploy: NAME, WORKING_DIRECTORY
+//   node gate.mjs start [--in <dir>]
+//                         the approved run's first call: the gate confirms it; with --in, every file of the build in
+//                         <dir>/<artifact>/ is checked against the hash that was approved
+//   node gate.mjs tokens  the deploy tokens, into the environment of the next steps, masked in the log
 //   node gate.mjs end --ok true|false [--note <text>]
+//   node gate.mjs tag --out <dir>
+//                         after the gate's own repository published: downloads the published build, to tag it here
 //
 // Env: GATE_URL, KIND (npm | deploy), REQUEST (start, end), and the GitHub Actions defaults.
 import {parseArgs} from 'node:util'
@@ -18,7 +21,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {parseRelease, readRelease, tarballPlan} from './lib.mjs'
+import {parseRelease, readRelease, setOutputs, tarballPlan} from './lib.mjs'
 
 const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const size = bytes => bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1000))} kB` : `${(bytes / 1e6).toFixed(1)} MB`
@@ -94,7 +97,6 @@ export function npmRequest (release, {releaseFile, tarballsDir, partial}) {
 
 /** Unpacks the approved artifacts and checks them: every approved file is there, and no other. */
 export async function takeBuild (answer, out) {
-    const found = {}
     for (const [name, url] of Object.entries(answer.artifacts)) {
         if (!/^[\w.-]+$/.test(name) || name.startsWith('.')) throw new Error(`odd artifact name: ${name}`)
         const dir = path.join(out, name), r = await fetch(url)
@@ -104,26 +106,33 @@ export async function takeBuild (answer, out) {
         fs.mkdirSync(dir, {recursive: true})
         if (fs.readdirSync(dir).length) throw new Error(`${dir} is not empty`)
         execFileSync('unzip', ['-q', '-d', dir, zip], {stdio: ['ignore', 'ignore', 'inherit']})
-        for (const f of fs.readdirSync(dir, {recursive: true, withFileTypes: true})) {
-            if (f.isDirectory()) continue
-            const file = path.join(f.parentPath, f.name)
-            if (!f.isFile()) throw new Error(`${file} is not a plain file`)
-            found[`${name}/${path.relative(dir, file).split(path.sep).join('/')}`] = sha256(file)
-        }
     }
-    const all = new Set([...Object.keys(answer.hashes), ...Object.keys(found)])
-    for (const f of all) if (found[f] !== answer.hashes[f]) throw new Error(`${f} is not what was approved`)
+    return checkBuild(answer.hashes, out)
+}
+
+/** The files under `out`, by artifact, must be exactly those that were approved. */
+export function checkBuild (hashes, out) {
+    const found = {}
+    for (const f of fs.readdirSync(out, {recursive: true, withFileTypes: true})) {
+        if (f.isDirectory()) continue
+        const file = path.join(f.parentPath, f.name)
+        if (!f.isFile()) throw new Error(`${file} is not a plain file`)
+        found[path.relative(out, file).split(path.sep).join('/')] = sha256(file)
+    }
+    const all = new Set([...Object.keys(hashes), ...Object.keys(found)])
+    for (const f of all) if (found[f] !== hashes[f]) throw new Error(`${f} is not what was approved`)
     return Object.keys(found)
 }
 
 async function main () {
-    const {values: args, positionals: [what]} = parseArgs({allowPositionals: true, options: {out: {type: 'string'}, ok: {type: 'string'}, note: {type: 'string', default: ''}}})
+    const {values: args, positionals: [what]} = parseArgs({allowPositionals: true, options: {in: {type: 'string'}, out: {type: 'string'}, ok: {type: 'string'}, note: {type: 'string', default: ''}}})
     const env = process.env, gate = gateUrl(env.GATE_URL)
     if (what === 'ask') {
         const body = env.KIND === 'deploy'
-            ? {kind: 'deploy', name: env.NAME || env.GITHUB_REPOSITORY.split('/')[1], version: env.ENVIRONMENT, environment: env.ENVIRONMENT, dir: env.WORKING_DIRECTORY || '.', hashes: {}}
+            ? {kind: 'deploy', name: env.NAME || env.GITHUB_REPOSITORY.split('/')[1], version: 'production', dir: env.WORKING_DIRECTORY || '.', hashes: {}}
             : npmRequest(parseRelease(readRelease()), {releaseFile: env.RELEASE_FILE, tarballsDir: env.TARBALLS_DIR, partial: env.PARTIAL === 'true'})
-        const {url} = await call(gate, '', body)
+        const {id, url} = await call(gate, '', body)
+        setOutputs({request: id})
         console.log(`::notice title=Waiting for approval::${url}`)
         if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### Waiting for approval\n\n${url}\n`)
         return
@@ -131,12 +140,25 @@ async function main () {
     if (!/^[0-9a-f]{12}$/.test(env.REQUEST ?? '')) throw new Error('request: the id that the gate sends')
     if (what === 'start') {
         const a = await call(gate, `/${env.REQUEST}/start`, {})
-        if (a.commit !== env.GITHUB_SHA) throw new Error(`this run is on ${env.GITHUB_SHA}, approved was ${a.commit}`)
-        const files = await takeBuild(a, args.out)
+        const files = args.in ? checkBuild(a.hashes, args.in) : []
+        setOutputs({commit: a.commit})
         console.log(`Approved: ${a.name} ${a.version} at ${a.commit}${files.length ? `; ${files.length} files match` : ''}`)
         return
     }
+    if (what === 'tokens') {
+        const {tokens} = await call(gate, `/${env.REQUEST}/tokens`, {})
+        // the mask first, then the value; the gate takes only names like CLOUDFLARE_API_TOKEN and values of one line
+        for (const [k, v] of Object.entries(tokens)) { console.log(`::add-mask::${v}`); fs.appendFileSync(env.GITHUB_ENV, `${k}=${v}\n`) }
+        console.log(`Tokens: ${Object.keys(tokens).join(', ') || 'none'}`)
+        return
+    }
+    if (what === 'tag') {
+        const a = await call(gate, `/${env.REQUEST}/tag`, {})
+        await takeBuild(a, args.out)
+        setOutputs({commit: a.commit})
+        return
+    }
     if (what === 'end') { await call(gate, `/${env.REQUEST}/end`, {ok: args.ok === 'true', note: args.note}); return }
-    throw new Error('usage: gate.mjs ask | start --out <dir> | end --ok true|false')
+    throw new Error('usage: gate.mjs ask | start [--in <dir>] | tokens | end --ok true|false | tag --out <dir>')
 }
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main().catch(e => { console.log(`::error::${e.message.replace(/\r?\n/g, ' ')}`); process.exit(1) })
