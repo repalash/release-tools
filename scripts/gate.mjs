@@ -58,16 +58,21 @@ export async function call (gate, where, body, {tries = 4, delay = 3000} = {}) {
     }
 }
 
+/** The manifest npm will find in a package: it drops the first folder of each path, whatever its name. Exactly one, or none. */
+export function manifestOf (tarball) {
+    const names = execFileSync('tar', ['-tzf', tarball], {encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore']}).split('\n').filter(Boolean)
+    const odd = names.find(n => /(^|\/)\.{0,2}\/|\/\.{1,2}$|\\/.test(n.replace(/^\.\//, ''))), found = names.filter(n => /^(\.\/)?[^/]+\/package\.json$/.test(n))
+    if (odd !== undefined || found.length !== 1) throw new Error(`${path.basename(tarball)}: ${odd !== undefined ? `odd path ${odd}` : `${found.length} package.json files`}`)
+    return JSON.parse(execFileSync('tar', ['-xzOf', tarball, '--no-wildcards', found[0]], {encoding: 'utf8', maxBuffer: 50_000_000}))
+}
+
 /**
  * What a packed package runs when it is installed: its install scripts, and binding.gyp, which npm builds. Read from the
  * tarball, because a build step can add what the repository's package.json does not have; the gate compares the two.
  */
 export function runsOnInstall (tarball) {
     const tar = (...a) => execFileSync('tar', [...a, '-f', tarball], {encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore']})
-    const names = tar('-tz').split('\n'), top = n => /^(\.\/)?[^/]+\//.test(n) && n.replace(/^\.\//, '').split('/').length === 2
-    const manifest = names.filter(n => top(n) && n.endsWith('/package.json'))
-    if (manifest.length !== 1) throw new Error(`${path.basename(tarball)} has ${manifest.length} package.json files`)
-    const {scripts} = JSON.parse(execFileSync('tar', ['-xzOf', tarball, manifest[0]], {encoding: 'utf8', maxBuffer: 50_000_000}))
+    const {scripts} = manifestOf(tarball), names = tar('-tz').split('\n').map(n => n.replace(/^\.\//, '')), top = n => n.split('/').length === 2
     return [...['preinstall', 'install', 'postinstall'].filter(k => scripts?.[k]), ...(names.some(n => top(n) && n.endsWith('/binding.gyp')) ? ['binding.gyp'] : [])]
 }
 
@@ -81,6 +86,8 @@ export function npmRequest (release, {releaseFile, tarballsDir, partial}) {
     for (const p of packages) {
         const f = path.join(tarballsDir, p.tarball)
         if (!fs.existsSync(f)) throw new Error(`${p.tarball} was not built`)
+        const inside = manifestOf(f)
+        if (inside.name !== p.name || inside.version !== p.version) throw new Error(`${p.tarball} holds ${inside.name}@${inside.version}, not ${p.name}@${p.version}`)
         hashes[`npm-release-tarballs/${p.tarball}`] = sha256(f); bytes += fs.statSync(f).size
     }
     // the artifact holds these too: the publish run checks every file it finds
