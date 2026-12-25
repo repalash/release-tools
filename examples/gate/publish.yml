@@ -1,5 +1,6 @@
 # .github/workflows/publish.yml of a package whose releases wait at a release gate (github.com/repalash/release-gate).
 # No concurrency group: a run that waits for the approval would hold up the next one.
+# Write the commit of release-tools instead of v1, as `npm run add` does: then nobody can change what an approved run does.
 name: Publish to npm
 
 on:

@@ -16,6 +16,8 @@
 //   skipped one; the others are published.
 //
 // - --only-tag <commit>: another repository has published the packages; only makes their tags or releases, on that commit.
+// - --rewrite: publishes a new archive with the same files (tarball.mjs). A release gate approved what is in the tarball, so
+//   nothing else that a crafted archive could hold may reach npm.
 //
 // Usage: node publish.mjs --tarballs <dir> [--github-release] [--partial] [--dry-run]
 // --dry-run runs `npm publish --dry-run` and prints the GitHub commands instead of running them.
@@ -25,6 +27,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import {execFileSync} from 'node:child_process'
 import {isPublished, parseRelease, provenanceCommit, publishedTagMessage, readRelease, tagAction, tarballPlan} from './lib.mjs'
+import {manifestOf, rewrite} from './tarball.mjs'
 
 const {values: args} = parseArgs({
     options: {
@@ -33,6 +36,7 @@ const {values: args} = parseArgs({
         'partial': {type: 'boolean', default: process.env.PARTIAL === 'true'},
         'dry-run': {type: 'boolean', default: false},
         'only-tag': {type: 'string'},
+        rewrite: {type: 'boolean', default: false},
     },
 })
 if (!args.tarballs) throw new Error('--tarballs is required')
@@ -137,8 +141,14 @@ if (args.partial) {
 }
 const markErrors = []
 for (const p of packages) {
-    const tarball = path.resolve(args.tarballs, p.tarball)
+    let tarball = path.resolve(args.tarballs, p.tarball)
     if (!fs.existsSync(tarball)) throw new Error(`${p.tarball} is not in ${args.tarballs}`)
+    if (args.rewrite) {
+        const m = manifestOf(tarball)
+        if (m.name !== p.name || m.version !== p.version) throw new Error(`${p.tarball} holds ${m.name}@${m.version}, not ${p.name}@${p.version}`)
+        if (m.publishConfig?.tag !== undefined && m.publishConfig.tag !== (p.distTag || 'latest')) throw new Error(`${p.tarball} asks for the dist-tag ${m.publishConfig.tag}, which the plan does not have`)
+        tarball = rewrite(tarball, path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plain-')), path.basename(p.tarball)))
+    }
     const publishedBefore = !dryRun && !onlyTag && isPublished(p.name, p.version)
     if (onlyTag) {
         console.log(`\n${p.name}@${p.version} was published by the gate`)

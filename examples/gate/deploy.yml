@@ -1,5 +1,6 @@
 # .github/workflows/deploy.yml of a project whose deploys wait at a release gate (github.com/repalash/release-gate).
 # The gate starts the approved run with `request` and gives it the deploy token.
+# Write the commit of release-tools instead of v1, as `npm run add` does: then nobody can change what an approved run does.
 name: Deploy
 
 on:

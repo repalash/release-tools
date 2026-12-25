@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import {execFile} from 'node:child_process'
+import {execFile, execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
 import {PUBLISHED_TRAILER} from '../lib.mjs'
 
@@ -123,6 +123,18 @@ test('--only-tag: publishes nothing, tags the commit that another repository pub
         assert.match(stdout, /pkg@1\.0\.0 was published by the gate/)
         assert.doesNotMatch(stdout, /Publishing pkg/)
         assert.ok(f.calls().some(c => c.includes(`object=${commit}`)))
+    } finally {
+        fs.rmSync(f.dir, {recursive: true, force: true})
+    }
+})
+
+test('--rewrite: npm gets a new archive with the same files; another package inside, or another dist-tag, is refused', async () => {
+    const f = fixture(), log = () => fs.readFileSync(path.join(f.dir, 'calls'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(c => c[0] === 'npm' && c[1] === 'publish')
+    const pack = m => { fs.mkdirSync(path.join(f.dir, 'package'), {recursive: true}); fs.writeFileSync(path.join(f.dir, 'package/package.json'), JSON.stringify(m)); execFileSync('tar', ['--format=ustar', '-czf', path.join(f.dir, 'tarballs/pkg-1.0.0.tgz'), 'package'], {cwd: f.dir}) }
+    try {
+        pack({name: 'other', version: '1.0.0'}); const a = await f.publish('--rewrite'); assert.equal(a.code, 1); assert.match(a.stdout, /holds other@1\.0\.0, not pkg@1\.0\.0/)
+        pack({name: 'pkg', version: '1.0.0', publishConfig: {tag: 'next'}}); const b = await f.publish('--rewrite'); assert.equal(b.code, 1); assert.match(b.stdout, /asks for the dist-tag next/)
+        pack({name: 'pkg', version: '1.0.0'}); const c = await f.publish('--rewrite'); assert.equal(c.code, 0, c.stdout); assert.equal(log().length, 1); assert.match(log()[0][2], /plain-\w+\/pkg-1\.0\.0\.tgz$/)
     } finally {
         fs.rmSync(f.dir, {recursive: true, force: true})
     }

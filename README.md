@@ -173,7 +173,7 @@ jobs:
       request: ${{ inputs.request }}
 ```
 
-Leave out a `concurrency` group: a run that waits for your approval would hold up the next one. No secrets are passed.
+`npm run add` writes a commit of release-tools instead of `v1`, so that nobody can change what an approved run does. Leave out a `concurrency` group: a run that waits for your approval would hold up the next one. No secrets are passed.
 
 | | After your approval |
 |---|---|

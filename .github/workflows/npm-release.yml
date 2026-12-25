@@ -356,7 +356,7 @@ jobs:
           GITHUB_RELEASE: ${{ inputs.github-release }}
           PARTIAL: ${{ inputs.partial }}
           GH_TOKEN: ${{ github.token }}
-        run: node .release-tools/scripts/publish.mjs --tarballs "$RUNNER_TEMP/approved/npm-release-tarballs"
+        run: node .release-tools/scripts/publish.mjs --tarballs "$RUNNER_TEMP/approved/npm-release-tarballs" --rewrite
       - name: Tell the gate how it went
         if: always()
         env:
@@ -396,7 +396,7 @@ jobs:
           PARTIAL: ${{ inputs.partial }}
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ steps.build.outputs.commit }}
-        run: node .release-tools/scripts/publish.mjs --tarballs "$RUNNER_TEMP/approved/npm-release-tarballs" --only-tag "$COMMIT"
+        run: node .release-tools/scripts/publish.mjs --tarballs "$RUNNER_TEMP/approved/npm-release-tarballs" --rewrite --only-tag "$COMMIT"
 
   publish:
     needs: check
