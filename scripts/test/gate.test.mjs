@@ -7,13 +7,13 @@ import path from 'node:path'
 import {createHash} from 'node:crypto'
 import {execFile, execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {checkBuild, gateUrl, manifestOf, npmRequest, runsOnInstall, takeBuild} from '../gate.mjs'
+import {checkBuild, gateUrl, npmRequest, runsOnInstall, takeBuild} from '../gate.mjs'
 
 const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gate-test-'))
 const sha = b => createHash('sha256').update(b).digest('hex')
 const serve = async (t, on) => { const s = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; on(q, r, b) }).listen(0); await new Promise(r => s.once('listening', r)); t.after(() => s.close()); return `http://localhost:${s.address().port}` }
 const pkg = (name, more = {}) => ({name, version: '1.1.0', dir: `packages/${name}`, tarball: `${name}-1.1.0.tgz`, previousTag: `${name}-1.0.0`, commits: ['abc1234 Fix'], changelog: '', runtimeDeps: [], internalDeps: [], ...more})
-const tgz = (file, manifest, more = {}) => { const d = dir(); fs.mkdirSync(`${d}/package/src`, {recursive: true}); fs.writeFileSync(`${d}/package/package.json`, JSON.stringify(manifest)); for (const [n, b] of Object.entries(more)) fs.writeFileSync(`${d}/package/${n}`, b); execFileSync('tar', ['-czf', file, 'package'], {cwd: d}) }
+const tgz = (file, manifest, more = {}) => { const d = dir(); fs.mkdirSync(`${d}/package/src`, {recursive: true}); fs.writeFileSync(`${d}/package/package.json`, JSON.stringify(manifest)); for (const [n, b] of Object.entries(more)) fs.writeFileSync(`${d}/package/${n}`, b); execFileSync('tar', ['--format=ustar', '-czf', file, 'package'], {cwd: d}) }
 const built = (...names) => { const d = dir(); for (const n of names) tgz(path.join(d, `${n}-1.1.0.tgz`), {name: n, version: '1.1.0'}); return d }
 
 test('gateUrl: an https address, without a path', () => {
@@ -36,17 +36,10 @@ test('npmRequest: the packages, notes and hashes; a partial release says what is
     assert.throws(() => npmRequest({packages: [pkg('a')]}, {releaseFile: f, tarballsDir: other}), /holds b@9\.9\.9, not a@1\.1\.0/)
 })
 
-test('manifestOf: a second package.json cannot hide, since npm drops the first folder of a path', () => {
-    const d = dir(), f = `${d}/x.tgz`; for (const n of ['package', 'other']) { fs.mkdirSync(`${d}/${n}`); fs.writeFileSync(`${d}/${n}/package.json`, `{"name":"${n}"}`) }
-    execFileSync('tar', ['-czf', f, 'package', 'other'], {cwd: d}); assert.throws(() => manifestOf(f), /2 package\.json files/)
-    execFileSync('tar', ['-czf', f, '--transform', 's,^other/,package/./,', 'package/package.json', 'other/package.json'], {cwd: d}); assert.throws(() => manifestOf(f), /odd path|2 package/)
-    execFileSync('tar', ['-czf', f, './package'], {cwd: d}); assert.equal(manifestOf(f).name, 'package')
-})
-
 test('runsOnInstall: what the packed package runs, whatever the repository says', () => {
     const f = path.join(dir(), 'x.tgz')
-    tgz(f, {scripts: {postinstall: 'x', test: 'y'}}, {'binding.gyp': '{}'}); assert.deepEqual(runsOnInstall(f), ['postinstall', 'binding.gyp'])
-    tgz(f, {scripts: {test: 'y'}}, {'src/package.json': '{"scripts":{"install":"x"}}', 'src/binding.gyp': ''}); assert.deepEqual(runsOnInstall(f), [])
+    tgz(f, {name: 'x', version: '1.0.0', scripts: {postinstall: 'x', test: 'y'}}, {'binding.gyp': '{}'}); assert.deepEqual(runsOnInstall(f), ['postinstall', 'binding.gyp'])
+    tgz(f, {name: 'x', version: '1.0.0', scripts: {test: 'y'}}, {'src/package.json': '{"scripts":{"install":"x"}}', 'src/binding.gyp': ''}); assert.deepEqual(runsOnInstall(f), [])
 })
 
 test('takeBuild: exactly the approved files, or nothing is published', async t => {

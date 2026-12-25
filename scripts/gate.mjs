@@ -21,6 +21,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {entries, manifestOf} from './tarball.mjs'
 import {parseRelease, readRelease, setOutputs, tarballPlan} from './lib.mjs'
 
 const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
@@ -58,22 +59,13 @@ export async function call (gate, where, body, {tries = 4, delay = 3000} = {}) {
     }
 }
 
-/** The manifest npm will find in a package: it drops the first folder of each path, whatever its name. Exactly one, or none. */
-export function manifestOf (tarball) {
-    const names = execFileSync('tar', ['-tzf', tarball], {encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore']}).split('\n').filter(Boolean)
-    const odd = names.find(n => /(^|\/)\.{0,2}\/|\/\.{1,2}$|\\/.test(n.replace(/^\.\//, ''))), found = names.filter(n => /^(\.\/)?[^/]+\/package\.json$/.test(n))
-    if (odd !== undefined || found.length !== 1) throw new Error(`${path.basename(tarball)}: ${odd !== undefined ? `odd path ${odd}` : `${found.length} package.json files`}`)
-    return JSON.parse(execFileSync('tar', ['-xzOf', tarball, '--no-wildcards', found[0]], {encoding: 'utf8', maxBuffer: 50_000_000}))
-}
-
 /**
  * What a packed package runs when it is installed: its install scripts, and binding.gyp, which npm builds. Read from the
  * tarball, because a build step can add what the repository's package.json does not have; the gate compares the two.
  */
 export function runsOnInstall (tarball) {
-    const tar = (...a) => execFileSync('tar', [...a, '-f', tarball], {encoding: 'utf8', maxBuffer: 50_000_000, stdio: ['ignore', 'pipe', 'ignore']})
-    const {scripts} = manifestOf(tarball), names = tar('-tz').split('\n').map(n => n.replace(/^\.\//, '')), top = n => n.split('/').length === 2
-    return [...['preinstall', 'install', 'postinstall'].filter(k => scripts?.[k]), ...(names.some(n => top(n) && n.endsWith('/binding.gyp')) ? ['binding.gyp'] : [])]
+    const {scripts} = manifestOf(tarball)
+    return [...['preinstall', 'install', 'postinstall'].filter(k => scripts?.[k]), ...(entries(tarball).has('package/binding.gyp') ? ['binding.gyp'] : [])]
 }
 
 /** What an npm release sends: its packages, notes, and the hash of each file that may be published. */
