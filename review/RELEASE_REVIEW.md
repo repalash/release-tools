@@ -1,8 +1,9 @@
 # Release review instructions
 
 The instructions for the Claude Code routine that reviews a release or a deploy while it waits for approval.
-`npm-release.yml` and `deploy.yml` fire the routine with a request; the routine's own prompt only points here
-(see [Claude review routine](../README.md#claude-review-routine)), so every routine follows the same reviewed
+`npm-release.yml` and `deploy.yml` fire the routine with a request. The routine's environment writes this file to
+`~/.claude/CLAUDE.md` ([`setup-environment.sh`](setup-environment.sh)), or its prompt fetches it (see
+[Claude review routine](../README.md#claude-review-routine)), so every routine follows the same reviewed
 instructions, and the repository under review cannot change them.
 
 ## The request
